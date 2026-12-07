@@ -86,12 +86,18 @@ Set to `true` to run the Alarm Panel Pro network check.
 A file path pattern to scan for devices connected via USB/UART ports.
 
 #### self_test
-Settings for the GDO blaQ self-test mode (see [Self-test](#self-test-gdo-blaq) below):
+Settings for self-test mode (see [Self-test](#self-test-gdo-blaq--gdo-white) below):
 * *enabled* - default answer at the "Self-test before flashing?" prompt
-* *sheet_id* / *sheet_tab* - Google Sheet that results are appended to
 * *wifi_ssid* / *min_rssi* - optional: require this SSID in the device's WiFi scan at this strength
-* *report_timeout* - seconds to wait for the device's report (default 180)
-* *firmware* - optional local self-test `.bin`, instead of the one attached to the latest release
+* *report_timeout* - seconds to wait for the device's report (default 240)
+* *GDOv2-Q* / *GDOv2-S* - per-model sections, each with:
+  * *sheet_id* / *sheet_tab* - Google Sheet that results are appended to. Each model has its own
+    columns, so give each its own sheet or tab; the tool won't write under another model's header.
+  * *firmware* - optional local self-test `.bin`, instead of the one attached to the latest
+    release. It must be that model's self-test build (checked before flashing).
+
+  A model section can also override any of the shared settings. Flat `sheet_id` / `sheet_tab` /
+  `firmware` keys outside a section are the original blaQ-only form and still apply to the blaQ.
 
 ## Running
 Run the program by executing it in Ruby:
@@ -104,16 +110,18 @@ plug in your device to a USB hub and it will start flashing automatically!
 
 Press `CTRL-C` to exit.
 
-## Self-test (GDO blaQ)
+## Self-test (GDO blaQ / GDO White)
 
-For returned units (or any unit you want checked before it ships), pick **Garage Door Opener blaQ**,
-then **Self-test + flash** at the next prompt. For each unit the tool:
+For returned units (or any unit you want checked before it ships), pick **Garage Door Opener blaQ**
+or **Garage Door Opener White (v2-S)**, then **Self-test + flash** at the next prompt. For each
+unit the tool:
 
 1. Erases the chip and writes the self-test firmware (`konnected-esphome-selftest-GDOv2-Q-*.bin`
-   from the latest konnected-esphome release, or `self_test.firmware`).
-2. Waits for its report over USB. The unit plays a rising tone when it's ready: press the test
-   harness onto the terminals (the slot shows **APPLY HARNESS**). If contact slips it plays a
-   two-note tone and retries, up to 3 times.
+   or `-GDOv2-S-*.bin` from the latest konnected-esphome release, or that model's
+   `self_test.<model>.firmware`).
+2. Waits for its report over USB. The unit plays a rising tone each time it wants the next part
+   of the fixture (the slot shows **APPLY HARNESS**). If contact slips it plays a two-note tone
+   and retries, up to 3 times.
 3. Asks the operator to confirm the light/sound pattern — blue LED, white LEDs, a beep. Press
    **y** or **n** (with several units waiting, press the slot number first).
 4. **Pass:** writes the stock firmware, pre-registers the device in Konnected Cloud (resetting
@@ -123,7 +131,7 @@ then **Self-test + flash** at the next prompt. For each unit the tool:
 
 Every unit, pass or fail, gets a sheet row, and a copy goes to `self-test-results.jsonl`.
 
-### Test harness
+### Test harness: GDO blaQ
 
 No garage door opener is needed. The harness is:
 * 12V into the barrel jack
@@ -131,6 +139,24 @@ No garage door opener is needed. The harness is:
   the opener's red terminal), and the 12V ground to the blaQ's ground terminal (white)
 
 It can be screwed in or just held against the terminals.
+
+### Test harness: GDO White
+
+Power and USB as usual, plus two things the operator applies when the unit beeps:
+* **Range box** — a box the unit sits under, so its range sensor reads about **140mm** to the top.
+  First rising tone: put the unit under the box. A short "got it" chirp when the reading is steady.
+* **Terminal block** — pressed onto the terminals by hand. Second rising tone: press it on.
+
+  ```
+  DOOR (one side)   ------------- IN
+  DOOR (other side) ------------- GND (the INPUT's ground)
+  STR-  ------------------------- IN
+  STR+  (not connected)
+  ```
+
+  The relay and the STR output each pull IN to ground when on; the unit switches them one at a
+  time (never both) and checks IN follows. The relay comes on first and stays on until the
+  block lands.
 
 ### Google Sheet access
 
@@ -141,12 +167,24 @@ to the account's JSON key file, and share the sheet with the account's email as 
 
 | Label | Meaning |
 |---|---|
+| **GDO blaQ** | |
 | `NO CONTACT/0V` | the harness never made contact in 45s — or the bus is shorted / TX stuck on |
 | `BUS AT 0V` | the line read 0V during the test |
 | `BUS ECHO 1200` / `BUS ECHO 9600` | bytes sent on TX didn't come back on RX (Security+ 1.0 / 2.0 format) |
+| **GDO White** | |
+| `RANGE NO I2C` | the range sensor didn't answer on I2C |
+| `RANGE SENSOR` | no steady reading at the box height (box not placed, or sensor / lens fault) |
+| `NO CONTACT` | the terminal block never made contact in 45s — or IN, the relay and STR are all dead |
+| `RELAY DEAD` / `RELAY STUCK` | the relay didn't close / didn't release (or the input is shorted) |
+| `STR DEAD` / `STR STUCK ON` | the STR output didn't switch on / off |
+| **Both** | |
 | `WIFI RF` | no access points, or `wifi_ssid` missing / weaker than `min_rssi` |
 | `LED/BUZZER` | operator rejected the light/sound pattern |
+| `TEST FW MISMATCH` | the self-test firmware's report format or model isn't what this tool expects |
 | `NO TEST REPORT` | the self-test firmware never reported (didn't boot?) |
 | `FLASH FAIL` | esptool couldn't write the self-test or stock firmware |
+
+A check that failed only part of the time says `intermittent` in the sheet details — usually the
+harness slipping rather than the unit.
 
 `+N` after a reason means N more checks also failed; the sheet row has the details.

@@ -10,23 +10,90 @@ require_relative 'self_test_report'
 #      FAIL: log a row in the results sheet, print a failure label naming the
 #            reason and the sheet row
 #
-# Fixture: 12V into the barrel jack, plus a pull-up from that 12V to the
-# Security+ data terminal (and ground to ground) -- no garage door opener.
+# The including class describes its model's tests (class methods):
+#
+#   self_test_model    'GDOv2-Q' -- picks the release asset, and must match
+#                      the `model=` the firmware reports
+#   self_test_tests    [[sheet column, KTEST name, label reason], ...]
+#   self_test_reason(result)
+#                      optional: a label reason from a failed result's detail,
+#                      or nil to use the table
+#
+# The fixtures are in konnected-esphome's garage-door-<model>-selftest.yaml.
 module GdoSelfTest
-  # Label-sized reason for each firmware test.
-  REASONS = {
-    'bus_idle'      => 'BUS STUCK',
-    'echo_1200_8e1' => 'BUS ECHO 1200',
-    'echo_9600_8n1' => 'BUS ECHO 9600',
-    'wifi_scan'     => 'WIFI RF',
-  }.freeze
-
   OPERATOR_QUESTION = 'Blue LED, then white LEDs, then a beep?'.freeze
+
+  # Label-sized reasons for the tests every model's firmware runs.
+  SHARED_REASONS = { 'wifi_scan' => 'WIFI RF' }.freeze
+
+  def self.included(base)
+    base.extend(ClassMethods)
+  end
+
+  module ClassMethods
+    def self_test_reason(_result)
+      nil
+    end
+
+    def self_test_columns
+      self_test_tests.map { |column, name, _| [column, name] }
+    end
+
+    def self_test_firmware
+      @self_test_filename
+    end
+
+    # `override` is an optional local .bin path (config.yaml self_test.firmware),
+    # for testing a self-test build before it's released.
+    def download_self_test_firmware(override = nil)
+      if override.present?
+        path = File.expand_path(override)
+        raise "Self-test firmware not found: #{path}" unless File.exist?(path)
+
+        # Both models' self-tests build locally, so a stale path can easily
+        # name the other one. ESPHome embeds the project name in the image.
+        project = "konnected.garage-door-#{self_test_model.downcase}-selftest"
+        unless File.binread(path).include?(project)
+          raise "#{path} is not a #{self_test_model} self-test build (no #{project} inside). " \
+                "Set self_test.#{self_test_model}.firmware in config.yaml."
+        end
+
+        puts Rainbow("Self-test firmware (local): #{path}").green
+        return @self_test_filename = path
+      end
+
+      asset_name = /\Akonnected-esphome-selftest-#{Regexp.escape(self_test_model)}-[\d.]+\.bin\z/
+      release = JSON.parse(Net::HTTP.get(URI(GdoSelfTest::RELEASES_URL)))
+      asset = release['assets'].detect { |a| a['name'].match?(asset_name) }
+      unless asset
+        raise "Release #{release['tag_name']} has no self-test firmware " \
+              "(konnected-esphome-selftest-#{self_test_model}-*.bin). " \
+              "Set self_test.#{self_test_model}.firmware in config.yaml to a local build."
+      end
+      @self_test_filename = download(asset['browser_download_url'])
+    end
+
+    def download(url)
+      filename = url.split('/').last
+      puts Rainbow("Downloading #{url}").yellow
+      URI.open(url) do |file|
+        File.open("#{Dir.home}/Downloads/#{filename}", 'wb') { |f| f.write(file.read) }
+      end
+      filename
+    end
+  end
+
+  RELEASES_URL = 'https://api.github.com/repos/konnected-io/konnected-esphome/releases/latest'.freeze
+
+  def start
+    @runner.self_test? ? self_test_start : super
+  end
 
   def self_test_start
     settings = @runner.self_test_settings
-    # Covers up to 3 harness waits of 45s each, plus boot and WiFi.
-    timeout = (settings[:report_timeout] || 180).to_i
+    # Covers up to 3 harness waits of 45s each (plus the GDO White's 45s range
+    # box wait), boot and WiFi.
+    timeout = (settings[:report_timeout] || 240).to_i
     failures = [] # [[label reason, sheet detail], ...]
     operator = nil
 
@@ -48,16 +115,15 @@ module GdoSelfTest
       failures << ['NO TEST REPORT', "no self-test report within #{timeout}s (did it boot?)"]
     elsif report.format != SelfTestReport::FORMAT
       failures << ['TEST FW MISMATCH', "firmware report format #{report.format.inspect}, tool expects #{SelfTestReport::FORMAT}"]
+    elsif report.model && report.model != self.class.self_test_model
+      failures << ['TEST FW MISMATCH', "#{report.model} self-test firmware on a #{self.class.self_test_model} run"]
     else
       if report.mac && @device_id && report.mac != @device_id
         failures << ['ID MISMATCH', "flashed #{@device_id} but #{report.mac} reported"]
       end
+      reasons = SHARED_REASONS.merge(self.class.self_test_tests.to_h { |_, name, reason| [name, reason] })
       report.failures.each do |r|
-        reason = REASONS.fetch(r.name, r.name.upcase)
-        # A dead-low line also means the fixture isn't making contact; say so
-        # rather than implying a stuck transistor.
-        reason = 'BUS AT 0V' if r.name == 'bus_idle' && r.detail.include?('line at 0V')
-        reason = 'NO CONTACT/0V' if r.name == 'bus_idle' && r.detail.include?('no harness contact')
+        reason = self.class.self_test_reason(r) || reasons.fetch(r.name, r.name.upcase)
         failures << [reason, "#{r.name}: #{r.detail}"]
       end
       wifi = check_wifi(report, settings)
@@ -146,14 +212,13 @@ module GdoSelfTest
       [cell.call('wifi_scan'), aps].reject(&:blank?).join(' | ')
     end
 
+    tests = self.class.self_test_tests.to_h { |_, name, _| [name.to_sym, cell.call(name)] }
     @runner.results_sheet.append(
       device_id: @device_id || 'unknown',
       result: result,
       failure: failure,
       details: details,
-      bus_idle: cell.call('bus_idle'),
-      echo_1200_8e1: cell.call('echo_1200_8e1'),
-      echo_9600_8n1: cell.call('echo_9600_8n1'),
+      **tests,
       wifi: wifi,
       operator: operator.nil? ? '' : (operator ? 'OK' : 'REJECTED'),
       selftest_fw: report&.fw,

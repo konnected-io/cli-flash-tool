@@ -6,12 +6,21 @@ label_printer:
   name: Brother_QL_810W
   ip: 192.168.1.33
 serial_port_pattern: /dev/cu.usbserial*
-# Self-test for returned units (GDO blaQ). Offered as a mode at startup.
+# Self-test for returned units (GDO blaQ, GDO White). Offered as a mode at startup.
 self_test:
   enabled: false            # default answer at the "Self-test before flashing?" prompt
-  sheet_id: ""              # Google Sheet ID for results (from the sheet's URL)
-  sheet_tab: Results
   wifi_ssid: ""             # optional: require this SSID in the device's WiFi scan...
   min_rssi: -70             # ...at or above this signal strength (dBm)
-  report_timeout: 180       # seconds to wait for the report (covers 3 x 45s harness waits)
-  firmware: ""              # optional: local self-test .bin instead of the release asset
+  report_timeout: 240       # seconds to wait for the report (covers the harness waits)
+  # Per model: results sheet (each model has its own columns) and an optional
+  # local self-test .bin instead of the release asset. A model section can
+  # also override any setting above. (Flat sheet_id / sheet_tab / firmware
+  # keys here, without a section, still apply to the blaQ.)
+  GDOv2-Q:
+    sheet_id: ""            # Google Sheet ID for results (from the sheet's URL)
+    sheet_tab: Results
+    firmware: ""
+  GDOv2-S:
+    sheet_id: ""
+    sheet_tab: Results
+    firmware: ""

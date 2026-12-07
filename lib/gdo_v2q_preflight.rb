@@ -11,8 +11,29 @@ class GdoV2qPreflight < GdoPreflight
   # of picking the .ota.bin (or another asset) that sits beside it in a release.
   MANIFEST_URL = 'https://install.konnected.io/manifests/esphome-gdov2-q.json'.freeze
 
-  RELEASES_URL = 'https://api.github.com/repos/konnected-io/konnected-esphome/releases/latest'.freeze
-  SELF_TEST_ASSET = /\Akonnected-esphome-selftest-GDOv2-Q-[\d.]+\.bin\z/
+  # Fixture: 12V into the barrel jack, plus a pull-up from that 12V to the
+  # Security+ data terminal (and ground to ground) -- no garage door opener.
+  def self.self_test_model
+    'GDOv2-Q'
+  end
+
+  # [sheet column, KTEST name, label reason]
+  def self.self_test_tests
+    [
+      ['Bus idle',      'bus_idle',      'BUS STUCK'],
+      ['Echo 1200 8E1', 'echo_1200_8e1', 'BUS ECHO 1200'],
+      ['Echo 9600 8N1', 'echo_9600_8n1', 'BUS ECHO 9600'],
+    ]
+  end
+
+  # A dead-low line also means the fixture isn't making contact; say so rather
+  # than implying a stuck transistor.
+  def self.self_test_reason(result)
+    return unless result.name == 'bus_idle'
+    return 'NO CONTACT/0V' if result.detail.include?('no harness contact')
+
+    'BUS AT 0V' if result.detail.include?('line at 0V')
+  end
 
   def modelnum
     'GDOv2-Q'
@@ -30,10 +51,6 @@ class GdoV2qPreflight < GdoPreflight
     'esphome'
   end
 
-  def start
-    @runner.self_test? ? self_test_start : super
-  end
-
   def self.download_firmware
     manifest = JSON.parse(Net::HTTP.get(URI(MANIFEST_URL)))
     download_url = manifest.dig('builds', 0, 'parts', 0, 'path')
@@ -41,38 +58,5 @@ class GdoV2qPreflight < GdoPreflight
 
     puts Rainbow("#{manifest['name']} #{manifest['version']}").green
     @filename = download(download_url)
-  end
-
-  def self.self_test_firmware
-    @self_test_filename
-  end
-
-  # `override` is an optional local .bin path (config.yaml self_test.firmware),
-  # for testing a self-test build before it's released.
-  def self.download_self_test_firmware(override = nil)
-    if override.present?
-      path = File.expand_path(override)
-      raise "Self-test firmware not found: #{path}" unless File.exist?(path)
-
-      puts Rainbow("Self-test firmware (local): #{path}").green
-      return @self_test_filename = path
-    end
-
-    release = JSON.parse(Net::HTTP.get(URI(RELEASES_URL)))
-    asset = release['assets'].detect { |a| a['name'].match?(SELF_TEST_ASSET) }
-    unless asset
-      raise "Release #{release['tag_name']} has no self-test firmware (konnected-esphome-selftest-GDOv2-Q-*.bin). " \
-            'Set self_test.firmware in config.yaml to a local build.'
-    end
-    @self_test_filename = download(asset['browser_download_url'])
-  end
-
-  def self.download(url)
-    filename = url.split('/').last
-    puts Rainbow("Downloading #{url}").yellow
-    URI.open(url) do |file|
-      File.open("#{Dir.home}/Downloads/#{filename}", 'wb') { |f| f.write(file.read) }
-    end
-    filename
   end
 end

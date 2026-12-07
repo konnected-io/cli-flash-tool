@@ -16,15 +16,16 @@ class ResultsSheet
   SCOPE = 'https://www.googleapis.com/auth/spreadsheets'.freeze
   LOCAL_LOG = File.expand_path('../self-test-results.jsonl', __dir__)
 
-  COLUMNS = [
+  # Each model's own test columns go between these two groups.
+  LEADING_COLUMNS = [
     ['Timestamp',       :timestamp],
     ['Device ID',       :device_id],
     ['Result',          :result],
     ['Failure',         :failure],
     ['Details',         :details],
-    ['Bus idle',        :bus_idle],
-    ['Echo 1200 8E1',   :echo_1200_8e1],
-    ['Echo 9600 8N1',   :echo_9600_8n1],
+  ].freeze
+
+  TRAILING_COLUMNS = [
     ['WiFi',            :wifi],
     ['LED / buzzer',    :operator],
     ['Self-test FW',    :selftest_fw],
@@ -34,9 +35,11 @@ class ResultsSheet
     ['Repair notes',    :notes],
   ].freeze
 
-  def initialize(sheet_id:, tab: 'Results')
+  # `test_columns`: [[header, KTEST name], ...] for the model being tested.
+  def initialize(sheet_id:, test_columns:, tab: 'Results')
     @sheet_id = sheet_id
     @tab = tab
+    @columns = LEADING_COLUMNS + test_columns.map { |header, name| [header, name.to_sym] } + TRAILING_COLUMNS
     @mutex = Mutex.new
     @header_checked = false
   end
@@ -50,7 +53,7 @@ class ResultsSheet
 
     @mutex.synchronize do
       ensure_header
-      body = Google::Apis::SheetsV4::ValueRange.new(values: [COLUMNS.map { |_, key| row[key].to_s }])
+      body = Google::Apis::SheetsV4::ValueRange.new(values: [@columns.map { |_, key| row[key].to_s }])
       resp = service.append_spreadsheet_value(
         @sheet_id, "#{@tab}!A1", body,
         value_input_option: 'RAW', insert_data_option: 'INSERT_ROWS'
@@ -73,13 +76,19 @@ class ResultsSheet
     end
   end
 
+  # Writes the header into an empty tab. A tab that already has one must have
+  # this model's columns: rows under another model's header would land under
+  # the wrong names, so refuse (the row is still in the local log).
   def ensure_header
     return if @header_checked
 
-    existing = service.get_spreadsheet_values(@sheet_id, "#{@tab}!A1:A1").values
+    headers = @columns.map(&:first)
+    existing = service.get_spreadsheet_values(@sheet_id, "#{@tab}!1:1").values&.first
     if existing.blank?
-      body = Google::Apis::SheetsV4::ValueRange.new(values: [COLUMNS.map(&:first)])
+      body = Google::Apis::SheetsV4::ValueRange.new(values: [headers])
       service.update_spreadsheet_value(@sheet_id, "#{@tab}!A1", body, value_input_option: 'RAW')
+    elsif existing.first(headers.size) != headers
+      raise "#{@tab} has another model's columns; give this model its own sheet_id / sheet_tab"
     end
     @header_checked = true
   end

@@ -129,15 +129,29 @@ class PreflightRunner
       @self_test
     end
 
+    # Settings that only make sense for one model: its firmware image and its
+    # results sheet (each model has its own columns).
+    PER_MODEL_SELF_TEST_KEYS = %w[firmware sheet_id sheet_tab].freeze
+    # The flat `self_test:` config predates per-model sections; its per-model
+    # keys still apply to the blaQ.
+    LEGACY_SELF_TEST_MODEL = 'GDOv2-Q'.freeze
+
+    # config.yaml `self_test`, with the product's own section (keyed by model,
+    # e.g. `GDOv2-S:`) merged over the shared settings.
     def self_test_settings
-      settings = config.respond_to?(:self_test) ? config.self_test : nil
-      (settings || {}).with_indifferent_access
+      settings = (config.respond_to?(:self_test) ? config.self_test : nil) || {}
+      settings = settings.to_h.with_indifferent_access
+      model = @device_class.respond_to?(:self_test_model) ? @device_class.self_test_model : nil
+      shared = settings.reject { |key, value| value.is_a?(Hash) && key.to_s.start_with?('GDO') }
+      shared = shared.except(*PER_MODEL_SELF_TEST_KEYS) unless model == LEGACY_SELF_TEST_MODEL
+      shared.merge(model ? settings[model] || {} : {})
     end
 
     def results_sheet
       @results_sheet ||= ResultsSheet.new(
         sheet_id: self_test_settings[:sheet_id],
-        tab: self_test_settings[:sheet_tab] || 'Results'
+        tab: self_test_settings[:sheet_tab] || 'Results',
+        test_columns: @device_class.self_test_columns
       )
     end
 
