@@ -1,22 +1,22 @@
 require 'serialport'
 
 # The result block printed by the device self-test firmware
-# (konnected-esphome: garage-door-GDOv2-Q-selftest.yaml). The firmware logs it
-# over USB serial, and re-prints it every few seconds, as:
+# (konnected-esphome: garage-door-GDOv2-{Q,S}-selftest.yaml). The firmware logs
+# it over USB serial, and re-prints it every few seconds, as:
 #
-#   [I][ktest:234]: KTEST BEGIN format=2 fw=1.1.0 mac=64e833692dec
+#   [I][ktest:234]: KTEST BEGIN format=2 fw=1.1.1 mac=64e833692dec model=GDOv2-Q
 #   [I][ktest:236]: KTEST bus_idle PASS busy=0/200
 #   [I][ktest:236]: KTEST echo_1200_8e1 PASS rx=32/32
 #   [I][ktest:236]: KTEST wifi_ap INFO -41 "Office"
 #   [I][ktest:238]: KTEST END PASS
 class SelfTestReport
   # The report format this tool understands. Must match REPORT_FORMAT in the
-  # firmware's gdo_selftest.cpp.
+  # firmware's selftest_base.cpp.
   FORMAT = 2
 
   Result = Struct.new(:name, :verdict, :detail)
 
-  attr_reader :format, :fw, :mac, :verdict, :results
+  attr_reader :format, :fw, :mac, :model, :verdict, :results
 
   ANSI = /\e\[[0-9;]*m/
   BEGIN_LINE = /KTEST BEGIN (.*)$/
@@ -29,6 +29,8 @@ class SelfTestReport
     @format = fields['format']&.to_i
     @fw = fields['fw']
     @mac = fields['mac']
+    # Absent from GDOv2-Q self-test firmware before 1.1.1.
+    @model = fields['model']
     @results = results
     @verdict = verdict
   end
