@@ -1,7 +1,8 @@
 # Konnected cli-flash-tool
 
-This is the tool we use to flash and pre-flight devices after manufacturing. It's a command-line (text-based) program
-written in Ruby that downloads firmware, flashes the device, and optionally generates and prints a label.
+This is the tool we use to flash and pre-flight devices after manufacturing. It's a terminal console
+written in Ruby that downloads firmware, flashes each board, optionally self-tests it, pre-registers it in
+Konnected Cloud, and prints its label, several boards at a time.
 
 ## Prerequisites
 
@@ -62,6 +63,9 @@ Now edit the `config.yaml` with your settings and preferences. Here's an example
 ```yaml
 flash: true
 network_check: true
+preregister: true
+bays: 4
+sound: false
 label_printer:
   enabled: true
   type: pdf
@@ -76,6 +80,16 @@ Set to `true` to flash the firmware, otherwise firmware will not be modified.
 #### network_check
 Set to `true` to run the Alarm Panel Pro network check.
 
+#### preregister
+Set to `true` to register each board in Konnected Cloud (signs in with AWS SSO).
+
+#### bays
+How many bays the dashboard shows (default 4). More appear if more boards are plugged in, up to 9.
+
+#### sound
+Set to `true` for sound cues (macOS): a board is ready, a board failed, a board needs you. Can also be
+switched on the main menu.
+
 #### label_printer
 * *enabled* - `true` to enable label printing
 * *type* - `zpl` if using a Zebra printer, otherwise `pdf`
@@ -87,7 +101,6 @@ A file path pattern to scan for devices connected via USB/UART ports.
 
 #### self_test
 Settings for self-test mode (see [Self-test](#self-test-gdo-blaq--gdo-white) below):
-* *enabled* - default answer at the "Self-test before flashing?" prompt
 * *wifi_ssid* / *min_rssi* - optional: require this SSID in the device's WiFi scan at this strength
 * *report_timeout* - seconds to wait for the device's report (default 240)
 * *GDOv2-Q* / *GDOv2-S* - per-model sections, each with:
@@ -105,25 +118,56 @@ Run the program by executing it in Ruby:
 bundle exec ruby cli_flash_tool.rb
 ```
 
-Follow on-screen prompts to select the product and download the firmware image. Once the flash tool starts,
-plug in your device to a USB hub and it will start flashing automatically!
+The console opens on the main menu, after checking the station (esptool, the cloud sign-in, the label
+printer). Press a product's key to start a run: `1`-`6` to flash and prep, `W` / `Q` to self-test and flash
+returned garage door openers. The firmware is downloaded, then the dashboard comes up. Plug boards into the
+USB hub and each one starts on its own.
 
-Press `CTRL-C` to exit.
+Also on the menu: `B` batch number (this month's YYMM unless you change it), `G` a goal for the run (the
+dashboard then shows progress and time to go), `S` sound cues, `C` re-run the station checks, `X` exit.
+
+### The dashboard
+
+Each board gets a bay: a card with its device ID, the steps it goes through (FLASH, NETWORK, CLOUD,
+LABEL...) and what it is doing right now. Green **READY** means unplug it and load the next one; red
+**FAIL** says why. An amber card needs you: connect ethernet, apply the harness, or answer a question.
+
+| Key | |
+|---|---|
+| `Y` / `N` | answer the question on a bay (self-test: was the light/sound pattern right?) |
+| `R` | retry a failed board without unplugging it |
+| `1`-`9` | pick a bay first, when more than one is waiting for `Y` / `N` or `R` |
+| `ESC` | back to the menu (asks first if boards are still in progress) |
+
+A hub port that keeps its name normally gets the same bay back, so the bays line up with the bench.
+
+`CTRL-C` at the menu exits. Boards being flashed are not interrupted by `CTRL-C` until you confirm.
+
+### Demo mode
+
+```shell
+bundle exec ruby cli_flash_tool.rb --demo
+```
+
+Simulated boards plug themselves in and go through the whole process, including a few failures. Nothing
+is downloaded, flashed, registered, written to the results sheet or printed. Use it to learn the keys or
+to work on the console (`lib/console/`); `DEMO_FAST=1` shortens the waits and `DEMO_SCRIPT=ok,flash,test`
+sets what happens to each board in turn (see `lib/console/demo.rb`).
 
 ## Self-test (GDO blaQ / GDO White)
 
-For returned units (or any unit you want checked before it ships), pick **Garage Door Opener blaQ**
-or **Garage Door Opener White (v2-S)**, then **Self-test + flash** at the next prompt. For each
-unit the tool:
+For returned units (or any unit you want checked before it ships), pick **Garage Door Opener White
+(v2-S)** (`W`) or **Garage Door Opener blaQ** (`Q`) under **SELF-TEST + FLASH** on the main menu. For
+each unit the tool:
 
 1. Erases the chip and writes the self-test firmware (`konnected-esphome-selftest-GDOv2-Q-*.bin`
    or `-GDOv2-S-*.bin` from the latest konnected-esphome release, or that model's
    `self_test.<model>.firmware`).
 2. Waits for its report over USB. The unit plays a rising tone each time it wants the next part
-   of the fixture (the slot shows **APPLY HARNESS**). If contact slips it plays a two-note tone
+   of the fixture (the bay shows **APPLY HARNESS**). If contact slips it plays a two-note tone
    and retries, up to 3 times.
 3. Asks the operator to confirm the light/sound pattern — blue LED, white LEDs, a beep. Press
-   **y** or **n** (with several units waiting, press the slot number first).
+   **y** or **n** (with several units waiting, press the bay number first).
 4. **Pass:** writes the stock firmware, pre-registers the device in Konnected Cloud (resetting
    a returned unit's record as new), and prints the normal label.
    **Fail:** appends a row to the results sheet and prints a failure label with the reason and

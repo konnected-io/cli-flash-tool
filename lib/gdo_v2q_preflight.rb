@@ -56,7 +56,7 @@ class GdoV2qPreflight < GdoPreflight
     download_url = manifest.dig('builds', 0, 'parts', 0, 'path')
     raise "No firmware image in #{MANIFEST_URL}" if download_url.blank?
 
-    puts Rainbow("#{manifest['name']} #{manifest['version']}").green
+    @firmware_label = "#{manifest['name']} #{manifest['version']}"
     @filename = download(download_url)
   end
 end

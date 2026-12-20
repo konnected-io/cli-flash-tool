@@ -1,14 +1,16 @@
 flash: true
 network_check: true
+preregister: true           # register each board in Konnected Cloud (needs AWS SSO)
+bays: 4                     # bays shown on the dashboard; more appear if more boards are plugged in (up to 9)
+sound: false                # sound cues (pass / fail / needs you); also a toggle on the main menu
 label_printer:
   enabled: true
   type: pdf
   name: Brother_QL_810W
   ip: 192.168.1.33
 serial_port_pattern: /dev/cu.usbserial*
-# Self-test for returned units (GDO blaQ, GDO White). Offered as a mode at startup.
+# Self-test for returned units (GDO blaQ, GDO White): the SELF-TEST + FLASH entries on the main menu.
 self_test:
-  enabled: false            # default answer at the "Self-test before flashing?" prompt
   wifi_ssid: ""             # optional: require this SSID in the device's WiFi scan...
   min_rssi: -70             # ...at or above this signal strength (dBm)
   report_timeout: 240       # seconds to wait for the report (covers the harness waits)

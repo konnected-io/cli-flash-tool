@@ -58,7 +58,6 @@ module GdoSelfTest
                 "Set self_test.#{self_test_model}.firmware in config.yaml."
         end
 
-        puts Rainbow("Self-test firmware (local): #{path}").green
         return @self_test_filename = path
       end
 
@@ -73,13 +72,10 @@ module GdoSelfTest
       @self_test_filename = download(asset['browser_download_url'])
     end
 
-    def download(url)
-      filename = url.split('/').last
-      puts Rainbow("Downloading #{url}").yellow
-      URI.open(url) do |file|
-        File.open("#{Dir.home}/Downloads/#{filename}", 'wb') { |f| f.write(file.read) }
-      end
-      filename
+    # The self-test firmware in a few words, for the console.
+    def self_test_firmware_summary
+      name = File.basename(@self_test_filename.to_s)
+      @self_test_filename.to_s.start_with?('/') ? "local build: #{name}" : name
     end
   end
 
@@ -87,6 +83,12 @@ module GdoSelfTest
 
   def start
     @runner.self_test? ? self_test_start : super
+  end
+
+  def stages
+    return super unless @runner.self_test?
+
+    [:testfw, :test, :confirm, :flash, (:cloud if @runner.config.preregister), :sheet, (:label if label_enabled?)].compact
   end
 
   def self_test_start
@@ -97,18 +99,14 @@ module GdoSelfTest
     failures = [] # [[label reason, sheet detail], ...]
     operator = nil
 
-    status 'SELF-TEST: flashing test firmware'
-    unless flash_firmware(self.class.self_test_firmware)
+    unless flash_firmware(self.class.self_test_firmware, stage: :testfw)
       return fail_unit(failures: [['FLASH FAIL', 'could not write the self-test firmware']])
     end
 
-    status 'SELF-TEST: running'
+    @bay.stage(:test, :run, 'Waiting for the test firmware to boot')
     report = SelfTestReport.read(port, timeout: timeout) do |msg|
-      if msg.match?(/waiting for harness|re-apply/)
-        @runner.update_status port, Rainbow("APPLY HARNESS: #{msg}").black.bg(:yellow)
-      else
-        status "SELF-TEST: #{msg}"
-      end
+      @bay.stage(:test, :run, msg)
+      @bay.alert!("APPLY HARNESS: #{msg}") if msg.match?(/waiting for harness|re-apply/)
     end
 
     if report.nil?
@@ -132,18 +130,26 @@ module GdoSelfTest
 
     # Only spend the operator's time once the automated checks have passed.
     if failures.empty?
+      @bay.stage(:test, :ok, "#{report.results.count { |r| r.verdict == 'PASS' }} checks passed")
+      @bay.stage(:confirm, :run, OPERATOR_QUESTION)
       operator = @runner.ask_operator(port, OPERATOR_QUESTION)
       if operator.nil?
         # Pulled before anyone judged it: not a result, so no row and no label.
-        @runner.update_status port, Rainbow("#{@device_id}: unplugged before the LED / buzzer check - retest").yellow
+        @bay.retest!('unplugged before the LED / buzzer check')
         return
       end
-      failures << ['LED/BUZZER', 'operator: LED / buzzer pattern not right'] unless operator
+      if operator
+        @bay.stage(:confirm, :ok, 'operator: OK')
+      else
+        @bay.stage(:confirm, :fail, 'operator: REJECTED')
+        failures << ['LED/BUZZER', 'operator: LED / buzzer pattern not right']
+      end
+    else
+      @bay.stage(:test, :fail, failures.map(&:first).join(', '))
     end
 
     return fail_unit(failures: failures, report: report, operator: operator) if failures.any?
 
-    status 'SELF-TEST PASSED: flashing stock firmware'
     unless flash_firmware
       return fail_unit(failures: [['FLASH FAIL', 'could not write the stock firmware']], report: report, operator: operator)
     end
@@ -151,11 +157,12 @@ module GdoSelfTest
     if @runner.config.preregister && !preregister
       # A cloud problem, not a device fault: keep the record, skip the label.
       record(result: 'PASS', report: report, operator: operator, notes: 'preregister failed; re-run flash-only')
+      @bay.fail!('self-test passed, but cloud registration failed · re-run flash-only')
       return
     end
 
     record(result: 'PASS', report: report, operator: operator)
-    if @runner.config.label_printer[:enabled]
+    if label_enabled?
       generate_label
       print_label
     end
@@ -163,10 +170,6 @@ module GdoSelfTest
   end
 
   private
-
-  def status(message)
-    @runner.update_status port, Rainbow(message).yellow
-  end
 
   # Optional site check on top of the firmware's lenient RSSI floor: require a
   # known SSID (e.g. the office AP) at a minimum signal strength.
@@ -187,18 +190,15 @@ module GdoSelfTest
     reason += " +#{failures.size - 1}" if failures.size > 1
     details = failures.map(&:last).join('; ')
 
-    status "FAIL: #{reason} - recording"
     row = record(result: 'FAIL', failure: reason, details: details, report: report, operator: operator)
 
-    if @runner.config.label_printer[:enabled] && @device_id
+    if label_enabled? && @device_id
       generate_failure_label(reason, row)
       print_label
     end
 
-    @runner.increment_failure
     where = row ? "row #{row}" : "NOT IN SHEET (#{@runner.results_sheet.last_error&.message&.slice(0, 60)})"
-    id = @device_id || 'unknown device - label by hand'
-    @runner.update_status port, Rainbow("FAIL #{id}: #{reason} - #{where}").red.inverse
+    @bay.fail!([reason, where, ('unknown device - label by hand' unless @device_id)].compact.join(' · '))
     false
   end
 
@@ -213,7 +213,8 @@ module GdoSelfTest
     end
 
     tests = self.class.self_test_tests.to_h { |_, name, _| [name.to_sym, cell.call(name)] }
-    @runner.results_sheet.append(
+    @bay.stage(:sheet, :run, 'Recording the result')
+    row = @runner.results_sheet.append(
       device_id: @device_id || 'unknown',
       result: result,
       failure: failure,
@@ -226,6 +227,14 @@ module GdoSelfTest
       batch: @batchnum || @runner.batchnum,
       notes: notes
     )
+    if row
+      @bay.stage(:sheet, :ok, "row #{row}")
+    elsif @runner.self_test_settings[:sheet_id].blank?
+      @bay.stage(:sheet, :skip, 'local log only: no sheet_id in config.yaml')
+    else
+      @bay.stage(:sheet, :fail, "not in the sheet (#{@runner.results_sheet.last_error&.message&.slice(0, 60)}) · kept in the local log")
+    end
+    row
   end
 
   # Same 1" x 0.5" stock as the shipping label:

@@ -1,4 +1,4 @@
-require './lib/generic_preflight.rb' 
+require_relative 'generic_preflight'
 
 class GdoPreflight < GenericPreflight
   def self.firmwares 
@@ -7,14 +7,14 @@ class GdoPreflight < GenericPreflight
 
   def start
     if @runner.config.flash
-      flash_firmware
+      return unless flash_firmware
     else
-      get_device_id
+      return unless get_device_id
     end
     if @runner.config.preregister
       return unless preregister
     end
-    if @runner.config.label_printer[:enabled]
+    if label_enabled?
       generate_label
       print_label
     end
@@ -22,7 +22,7 @@ class GdoPreflight < GenericPreflight
   end
 
   def generate_label
-    @runner.update_status port, Rainbow("Generating label: #{@device_id}").yellow
+    @bay.stage(:label, :run, "Generating label: #{@device_id}")
     label = Zebra::Zpl::Label.new(
       width:        203,
       length:       101,

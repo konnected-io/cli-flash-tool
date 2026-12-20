@@ -1,3 +1,4 @@
+require_relative 'gdo_preflight'
 require_relative 'gdo_self_test'
 
 class GdoV2sPreflight < GdoPreflight
@@ -48,14 +49,7 @@ class GdoV2sPreflight < GdoPreflight
     key = 'konnected-esphome-garage-door-GDOv2-S'
     release_json = JSON.parse(Net::HTTP.get(URI(github_releases_url)))
     release = release_json['assets'].detect{|asset| asset['name'].start_with?(key) }
-    download_url = release['browser_download_url']
-    @filename = download_url.split('/').last
-    puts Rainbow("Downloading #{download_url}").yellow
-    URI.open(download_url) do |file|
-      File.open("#{Dir.home}/Downloads/#{@filename}", "wb") do |f|
-        f.write(file.read)
-      end
-    end
+    @filename = download(release['browser_download_url'])
   end
 
 end

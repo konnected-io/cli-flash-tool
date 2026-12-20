@@ -1,3 +1,5 @@
+require_relative 'gdo_preflight'
+
 class GdoV1sPreflight < GdoPreflight
   @product_name = 'Garage Door Opener (v1) w/ Sensor'
 
@@ -21,14 +23,7 @@ class GdoV1sPreflight < GdoPreflight
     mainfest_url = 'https://install.konnected.io/manifests/konnected-garage-door-opener.json'
     manifest_json = JSON.parse(Net::HTTP.get(URI(mainfest_url)))
     build = manifest_json['builds'].detect{|build| build['chipFamily'] == 'ESP8266' }
-    download_url = build['parts'][0]['path']
-    @filename = download_url.split('/').last
-    puts Rainbow("Downloading #{download_url}").yellow
-    URI.open(download_url) do |file|
-      File.open("#{Dir.home}/Downloads/#{@filename}", "wb") do |f|
-        f.write(file.read)
-      end
-    end
+    @filename = download(build['parts'][0]['path'])
   end
 
 end

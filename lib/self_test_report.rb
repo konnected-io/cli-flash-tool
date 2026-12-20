@@ -1,4 +1,5 @@
 require 'serialport'
+require_relative 'ports'
 
 # The result block printed by the device self-test firmware
 # (konnected-esphome: garage-door-GDOv2-{Q,S}-selftest.yaml). The firmware logs
@@ -107,7 +108,7 @@ class SelfTestReport
     parser = Parser.new
 
     while Time.now < deadline
-      unless File.exist?(port)
+      unless Ports.present?(port)
         yield "waiting for #{File.basename(port)} to come back" if block_given?
         sleep 0.25
         next

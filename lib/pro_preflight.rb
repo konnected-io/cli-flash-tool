@@ -3,7 +3,7 @@ require 'labelary'
 require 'ssdp'
 require 'zeroconf'
 require 'net/ping'
-require './lib/generic_preflight.rb'
+require_relative 'generic_preflight'
 
 class ProPreflight < GenericPreflight
 
@@ -26,18 +26,12 @@ class ProPreflight < GenericPreflight
   end
 
   def self.download_firmware
+    @no_mdns = false # another product on the menu (NextgenID) may have set it
     github_releases_url = 'https://api.github.com/repos/konnected-io/konnected-esphome/releases/latest'
     key = 'konnected-esphome-alarm-panel-pro-v1.8-ethernet'
     release_json = JSON.parse(Net::HTTP.get(URI(github_releases_url)))
     release = release_json['assets'].detect{|asset| asset['name'].start_with?(key) }
-    download_url = release['browser_download_url']
-    @filename = download_url.split('/').last
-    puts Rainbow("Downloading #{download_url}").yellow
-    URI.open(download_url) do |file|
-      File.open("#{Dir.home}/Downloads/#{@filename}", "wb") do |f|
-        f.write(file.read)
-      end
-    end
+    @filename = download(release['browser_download_url'])
   end
 
   def self.nextgenid_firmware
@@ -49,11 +43,17 @@ class ProPreflight < GenericPreflight
     @filename
   end
 
+  def stages
+    keys = super
+    keys.insert(1, :network) if @runner.config.network_check
+    keys
+  end
+
   def start
     if @runner.config.flash
       return unless flash_firmware
     else
-      get_device_id
+      return unless get_device_id
       sleep 5
     end
     if @runner.config.network_check
@@ -62,7 +62,7 @@ class ProPreflight < GenericPreflight
     if @runner.config.preregister
       return unless preregister
     end
-    if @runner.config.label_printer[:enabled]
+    if label_enabled?
       generate_label
       print_label
     end
@@ -70,9 +70,7 @@ class ProPreflight < GenericPreflight
   end
 
   def erase_lfs_region
-    IO.popen("esptool.py --port=#{port} --baud 115200 erase_region 0x310000 0x58000").each do |line|
-      @runner.update_status port, Rainbow(line.chomp).aqua
-    end
+    esptool("--port=#{port}", '--baud', '115200', 'erase_region', '0x310000', '0x58000')
   end
 
   def network_check
@@ -96,7 +94,7 @@ class ProPreflight < GenericPreflight
           countdown = sec
 
           until mdns_result do
-            @runner.update_status port, Rainbow("CONNECT ETHERNET NOW. Timeout in #{countdown} sec.").yellow.inverse
+            connect_ethernet_prompt(countdown)
             ZeroConf.browse('_konnected._tcp.local') do |res|
               txt = res.additional.find{|r| r[2].is_a?(Resolv::DNS::Resource::IN::TXT)}
               if txt && txt[2]&.strings&.include?("mac=#{@device_id}")
@@ -107,39 +105,29 @@ class ProPreflight < GenericPreflight
           end
         end
       rescue Timeout::Error
-        @runner.update_status port, Rainbow("FAILED: No network connection!").red
+        @bay.stage(:network, :fail, 'No network connection!')
         return false
       end
 
       ip = mdns_result.additional[2][2].address
-      @runner.update_status port, Rainbow("Ethernet connected with IP #{ip}. Running ping test...").aqua
     else
       ip = "konnected-#{@device_id[6,12]}.local"
       pinged = false
       begin
         Timeout.timeout(30) do |sec|
           until pinged do
-            @runner.update_status port, Rainbow("FINDING ON NETWORK").yellow.inverse
+            @bay.stage(:network, :run, "Finding #{ip} on the network")
             pinged = Net::Ping::External.new(ip).ping?
             sleep 1 if !pinged
           end
         end
       rescue Timeout::Error
-        @runner.update_status port, Rainbow("FAILED: No network connection!").red
+        @bay.stage(:network, :fail, 'No network connection!')
         return false
       end
     end
 
-    packet_loss = ping_test(ip)
-    if packet_loss > 0 && packet_loss < 10
-      @runner.update_status port, Rainbow("RETRY: Packet loss #{packet_loss}% Trying again...").yellow
-      packet_loss = ping_test(ip)
-    end
-    if packet_loss > 0
-      @runner.update_status port, Rainbow("FAILED: Packet loss #{packet_loss}%").red
-      return false
-    end
-    true
+    ping_check(ip)
   end
 
   def network_check_avahi
@@ -150,16 +138,15 @@ class ProPreflight < GenericPreflight
         countdown = sec
 
         until ip do
-          @runner.update_status port, Rainbow("CONNECT ETHERNET NOW. Timeout in #{countdown} sec.").yellow.inverse
-          IO.popen("avahi-browse -r -t _konnected._tcp") do |io|
-            while line = io.gets
-              if line.strip.start_with?('address')
-                addr = line.match(/\[([\d\.]+)\]/)[1]
-              end
-              if line.strip.start_with?('txt')
-                if line.match(/mac=#{@device_id}/)
-                  ip = addr
-                end
+          connect_ethernet_prompt(countdown)
+          addr = nil
+          Shell.stream('avahi-browse', '-r', '-t', '_konnected._tcp') do |line|
+            if line.strip.start_with?('address')
+              addr = line.match(/\[([\d\.]+)\]/)[1]
+            end
+            if line.strip.start_with?('txt')
+              if line.match(/mac=#{@device_id}/)
+                ip = addr
               end
             end
           end
@@ -167,22 +154,11 @@ class ProPreflight < GenericPreflight
         end
       end
     rescue Timeout::Error
-      @runner.update_status port, Rainbow("FAILED: No network connection!").red
+      @bay.stage(:network, :fail, 'No network connection!')
       return false
     end
 
-    @runner.update_status port, Rainbow("Ethernet connected with IP #{ip}. Running ping test...").aqua
-
-    packet_loss = ping_test(ip)
-    if packet_loss > 0 && packet_loss < 10
-      @runner.update_status port, Rainbow("RETRY: Packet loss #{packet_loss}% Trying again...").yellow
-      packet_loss = ping_test(ip)
-    end
-    if packet_loss > 0
-      @runner.update_status port, Rainbow("FAILED: Packet loss #{packet_loss}%").red
-      return false
-    end
-    true
+    ping_check(ip)
   end
 
 
@@ -196,7 +172,7 @@ class ProPreflight < GenericPreflight
         start_time = Time.now.to_i
         countdown = sec
         until ssdp_result do
-          @runner.update_status port, Rainbow("CONNECT ETHERNET NOW. Timeout in #{countdown} sec.").yellow.inverse
+          connect_ethernet_prompt(countdown)
           st = 'urn:schemas-konnected-io:device:Security:2'
           res = SSDP::Consumer.new(timeout: 3).search(service: st)
           ssdp_result = res.detect do |r|
@@ -207,27 +183,16 @@ class ProPreflight < GenericPreflight
         end
       end
     rescue Timeout::Error
-      @runner.update_status port, Rainbow("FAILED: No network connection!").red
+      @bay.stage(:network, :fail, 'No network connection!')
       return false
     end
 
     ip = ssdp_result[:address]
-    @runner.update_status port, Rainbow("Ethernet connected with IP #{ip}. Running ping test...").aqua
-
-    packet_loss = ping_test(ip)
-    if packet_loss > 0 && packet_loss < 10
-      @runner.update_status port, Rainbow("RETRY: Packet loss #{packet_loss}% Trying again...").yellow
-      packet_loss = ping_test(ip)
-    end
-    if packet_loss > 0
-      @runner.update_status port, Rainbow("FAILED: Packet loss #{packet_loss}%").red
-      return false
-    end
-    true
+    ping_check(ip)
   end
 
   def generate_label
-    @runner.update_status port, Rainbow("Generating label: #{@device_id}").yellow
+    @bay.stage(:label, :run, "Generating label: #{@device_id}")
     label = Zebra::Zpl::Label.new(
       width:        203,
       length:       101,
@@ -258,6 +223,27 @@ class ProPreflight < GenericPreflight
 
   private
 
+  def connect_ethernet_prompt(countdown)
+    @bay.stage(:network, :run, 'Waiting for the board to appear on the network')
+    @bay.alert!("CONNECT ETHERNET NOW · #{countdown}s", key: :ethernet)
+  end
+
+  # Ping the board, once more if only a little was lost; any loss after that fails it.
+  def ping_check(ip)
+    @bay.stage(:network, :run, "Ethernet connected with IP #{ip} · running ping test")
+    packet_loss = ping_test(ip)
+    if packet_loss > 0 && packet_loss < 10
+      @bay.stage(:network, :run, "RETRY: packet loss #{packet_loss}% · trying again")
+      packet_loss = ping_test(ip)
+    end
+    if packet_loss > 0
+      @bay.stage(:network, :fail, "Packet loss #{packet_loss}%")
+      return false
+    end
+    @bay.stage(:network, :ok, "#{ip} · no packet loss")
+    true
+  end
+
   def ping_test(ip)
     if RUBY_PLATFORM.include?('linux')
       ping_on_linux(ip)
@@ -267,13 +253,13 @@ class ProPreflight < GenericPreflight
   end
 
   def ping_on_mac(ip)
-    ping = `ping #{ip} -g 56 -G 1500 -h 256 -i 0.5 -q`
+    ping, = Shell.capture('ping', ip, '-g', '56', '-G', '1500', '-h', '256', '-i', '0.5', '-q')
     packet_loss = ping.match(/(\d+\.\d+)% packet loss/)[1].to_i
     return packet_loss
   end
 
   def ping_on_linux(ip)
-    ping = `ping #{ip} -s 1088 -c 6 -W 3 -q`
+    ping, = Shell.capture('ping', ip, '-s', '1088', '-c', '6', '-W', '3', '-q')
     packet_loss = ping.match(/(\d*\.?\d+)% packet loss/)[1].to_i
     return packet_loss
   end
